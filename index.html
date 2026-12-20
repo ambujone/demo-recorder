@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Record the demo</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#0b0d12;color:#eef0f4;font:17px/1.5 -apple-system,system-ui,sans-serif;padding:16px;max-width:760px;margin:auto}
+header{position:sticky;top:0;background:#0b0d12;padding:8px 0 12px;z-index:2}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+button{font:600 17px system-ui;padding:12px 20px;border:0;border-radius:12px;background:#c9daf8;color:#0b0d12;cursor:pointer}
+button:disabled{opacity:.35;cursor:default}
+#stop{background:#e5484d;color:#fff}
+#time{font:700 34px ui-monospace,monospace;margin-left:auto}
+#time.late{color:#ffb224}#time.over{color:#ff6369}
+#meter{height:10px;background:#20242e;border-radius:5px;overflow:hidden;margin-top:10px}
+#bar{height:100%;width:0;background:#46a758}
+#msg{margin:8px 0 0;color:#b4bccb;min-height:1.5em}
+#part{font-size:15px;color:#8f99ab;margin:20px 0 4px}
+#do{background:#1b2130;border-radius:10px;padding:10px 14px;color:#ffd58a;margin:0 0 14px}
+#say{font-size:29px;line-height:1.42;margin:0;white-space:pre-wrap}
+#next{color:#6f7a8e;font-size:17px;margin-top:22px}
+video{width:100%;border-radius:12px;margin-top:16px}
+a.save{display:inline-block;margin-top:12px;color:#c9daf8;font-weight:600}
+</style></head><body>
+<header>
+<div class="row"><button id="start">Record</button><button id="stop" disabled>Stop</button><button id="prev">Back</button><button id="fwd">Next</button><span id="time">0:00</span></div>
+<div id="meter" title="Your voice"><div id="bar"></div></div>
+<p id="msg">Press Record, then choose <b>Window</b> and the browser window with the app. This page is not in the video.</p>
+</header>
+<p id="part"></p><p id="do"></p><p id="say"></p><p id="next"></p>
+<div id="out"></div>
+<script src="script.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const LIMIT=295;                       // stops by itself at 4:55
+let i=0,rec=null,chunks=[],began=0,clock=null,streams=[],heard=0,ctx=null,url=null;
+function show(){const p=PARTS[i];$('part').textContent=`Part ${i+1} of ${PARTS.length} · starts at ${p.at}`;$('do').textContent=p.do;$('say').textContent=p.say;const n=PARTS[i+1];$('next').textContent=n?'Then: '+n.do:'This is the last part.';$('prev').disabled=i===0;$('fwd').disabled=i===PARTS.length-1;}
+function go(d){i=Math.max(0,Math.min(PARTS.length-1,i+d));show();scrollTo(0,0);}
+$('prev').onclick=()=>go(-1);$('fwd').onclick=()=>go(1);
+addEventListener('keydown',e=>{if(e.key==='ArrowRight')go(1);if(e.key==='ArrowLeft')go(-1);});
+const mmss=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+function tick(){const s=(performance.now()-began)/1000;$('time').textContent=mmss(s);$('time').className=s>285?'over':s>240?'late':'';if(s>=LIMIT)stop();if(s>6&&heard<0.01)$('msg').textContent='I hear nothing. Stop and check the microphone.';}
+function cleanup(){clearInterval(clock);clock=null;streams.forEach(s=>s.getTracks().forEach(t=>t.stop()));streams=[];if(ctx){ctx.close();ctx=null;}$('bar').style.width='0';$('start').disabled=false;$('stop').disabled=true;}
+function meter(stream){ctx=new AudioContext();const a=ctx.createAnalyser();a.fftSize=1024;ctx.createMediaStreamSource(stream).connect(a);const d=new Float32Array(1024);(function f(){if(!ctx)return;a.getFloatTimeDomainData(d);let m=0;for(const v of d)m=Math.max(m,Math.abs(v));heard=Math.max(heard,m);$('bar').style.width=Math.min(100,m*160)+'%';requestAnimationFrame(f);})();}
+async function start(){
+  $('start').disabled=true;heard=0;chunks=[];
+  try{
+    const screen=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:false});streams.push(screen);
+    const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true}});streams.push(mic);
+    meter(mic);
+    const type=['video/mp4;codecs=avc1.640028,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+    for(let n=3;n;n--){$('msg').textContent='Starts in '+n;await new Promise(r=>setTimeout(r,1000));}
+    rec=new MediaRecorder(new MediaStream([...screen.getVideoTracks(),...mic.getAudioTracks()]),{mimeType:type,videoBitsPerSecond:6e6,audioBitsPerSecond:128e3});
+    rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+    rec.onstop=()=>done(type);rec.onerror=e=>{$('msg').textContent='The recording broke off: '+e.error;};
+    screen.getVideoTracks()[0].onended=stop;
+    rec.start(1000);began=performance.now();i=0;show();clock=setInterval(tick,250);
+    $('stop').disabled=false;$('msg').textContent='Recording. Arrow keys or Next turn the script.';
+  }catch(e){cleanup();$('msg').textContent=e.name==='NotAllowedError'?'The Mac or the browser said no. Open System Settings, Privacy & Security, and allow your browser under Screen Recording and Microphone. Then restart the browser.':'It did not start: '+e.message;}
+}
+function stop(){if(rec&&rec.state!=='inactive')rec.stop();}
+function done(type){
+  const length=$('time').textContent;cleanup();
+  const ext=type.startsWith('video/mp4')?'mp4':'webm',blob=new Blob(chunks,{type:type.split(';')[0]});
+  if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
+  const t=new Date(),name=`demo-${String(t.getHours()).padStart(2,'0')}${String(t.getMinutes()).padStart(2,'0')}.${ext}`;
+  $('out').innerHTML='';const v=document.createElement('video');v.controls=true;v.src=url;const a=document.createElement('a');a.className='save';a.href=url;a.download=name;a.textContent='Save again: '+name;$('out').append(v,a);a.click();
+  $('msg').textContent=`Saved to Downloads: ${name} (${length}, ${(blob.size/1e6).toFixed(0)} MB). Watch it below from start to end.`+(heard<0.01?' WARNING: there is no voice in it.':'');
+  window.lastRecording={name,size:blob.size,type};
+}
+$('start').onclick=start;$('stop').onclick=stop;
+addEventListener('beforeunload',e=>{if(rec&&rec.state==='recording')e.preventDefault();});
+show();
+</script></body></html>
